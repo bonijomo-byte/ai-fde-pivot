@@ -1,18 +1,28 @@
+
 import os
 import sqlite3
+from typing import Literal
 import pandas as pd
 from dotenv import load_dotenv
 from openai import OpenAI
+from pydantic import BaseModel
 
-# 1. Load OPENAI_API_KEY from .env
+# 1. Load API key from .env
 load_dotenv()
 api_key = os.getenv("OPENAI_API_KEY")
 if not api_key:
-    raise ValueError("OPENAI_API_KEY not found. Check your .env file.")
+    raise ValueError("OPENAI_API_KEY not found in .env")
 
 client = OpenAI(api_key=api_key)
 
-# 2. Create sample SQLite database and load tickets into pandas
+
+# 2. Define the structured JSON output schema
+class TicketTriage(BaseModel):
+    category: Literal["Technical Bug", "Licensing/Billing", "Performance"]
+    priority: Literal["Low", "Medium", "High"]
+
+
+# 3. Load sample tickets from SQLite into pandas
 conn = sqlite3.connect(":memory:")
 cursor = conn.cursor()
 
@@ -37,24 +47,26 @@ conn.commit()
 df = pd.read_sql_query("SELECT * FROM customer_tickets", conn)
 conn.close()
 
-# 3. Classify each ticket's issue_text using OpenAI Responses API
-allowed_categories = ["Technical Bug", "Licensing/Billing", "Performance"]
+# 4. Classify each ticket into structured category and priority fields
 categories = []
+priorities = []
 
 for _, row in df.iterrows():
-    response = client.responses.create(
+    response = client.responses.parse(
         model="gpt-6-luna",
         instructions=(
-            "You are a support triage classifier. Classify the customer issue into "
-            "exactly one of these categories: Technical Bug, Licensing/Billing, "
-            "or Performance. Return ONLY the category name with no punctuation."
+            "You are a support triage assistant. Classify the ticket's "
+            "category and priority level based on urgency and business impact."
         ),
         input=row["issue_text"],
+        text_format=TicketTriage,
     )
-    label = (response.output_text or "").strip()
-    categories.append(label if label in allowed_categories else f"Other ({label})")
+    triage = response.output_parsed
+    categories.append(triage.category)
+    priorities.append(triage.priority)
 
 df["category"] = categories
+df["priority"] = priorities
 
-print("--- Categorized SQL Tickets ---")
+print("--- Triaged SQL Tickets ---")
 print(df.to_string(index=False))
